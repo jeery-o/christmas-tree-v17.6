@@ -252,6 +252,11 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 const button = document.getElementById('cam-retry');
                 button.innerText = '开启手势';
                 button.classList.add('show');
+                if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
+                    const warmup = () => prepareMobileHands();
+                    if ('requestIdleCallback' in window) requestIdleCallback(warmup, { timeout: 6000 });
+                    else setTimeout(warmup, 2500);
+                }
             } else initMediaPipe(); 
             initDraggableTitle();
             
@@ -541,7 +546,76 @@ window.addEventListener('keydown', (e) => {
             }
         }
 
+        let mobileHandWorker = null, mobileHandReady = false, mobileFramePending = false;
+        let mobileLoopStarted = false, mobileGestureRequested = false, mobileLastFrame = 0;
+        function prepareMobileHands() {
+            if (mobileHandWorker) return;
+            mobileHandWorker = new Worker(new URL('assets/hand-worker.js', document.baseURI));
+            const worker = mobileHandWorker;
+            const watchdog = setTimeout(() => failMobileHands('手势准备超时，请重试'), 90000);
+            function failMobileHands(message) {
+                clearTimeout(watchdog);
+                worker.terminate();
+                if (mobileHandWorker !== worker) return;
+                mobileHandWorker = null;
+                mobileHandReady = false;
+                mobileFramePending = false;
+                handModelStarting = false;
+                if (mobileGestureRequested) {
+                    showHandModelState('failed');
+                    document.getElementById('cam-msg').innerText = message;
+                }
+            }
+            worker.onerror = () => failMobileHands('手势引擎启动失败，请重试');
+            worker.onmessage = ({ data }) => {
+                if (data.type === 'ready') {
+                    clearTimeout(watchdog);
+                    mobileHandReady = true;
+                    handModelStarting = false;
+                    if (mobileGestureRequested) showHandModelState('ready');
+                } else if (data.type === 'result') {
+                    mobileFramePending = false;
+                    processGestures(data);
+                    refreshHint();
+                } else if (data.type === 'error') failMobileHands(data.message);
+            };
+            worker.postMessage({ type: 'prepare' });
+        }
+        async function mobileHandFrame(timestamp) {
+            requestAnimationFrame(mobileHandFrame);
+            if (document.hidden || CAM_STATE !== 'live' || !mobileHandReady ||
+                mobileFramePending || !videoElement || videoElement.readyState < 2 ||
+                timestamp - mobileLastFrame < 150) return;
+            mobileLastFrame = timestamp;
+            mobileFramePending = true;
+            const worker = mobileHandWorker;
+            try {
+                const image = await createImageBitmap(videoElement);
+                if (worker !== mobileHandWorker) { image.close(); mobileFramePending = false; return; }
+                worker.postMessage({ type: 'frame', image, timestamp }, [image]);
+            } catch (error) {
+                mobileFramePending = false;
+                showHandModelState('failed');
+            }
+        }
+        async function startMobileHands() {
+            if (handModelStarting) return;
+            handModelStarting = true;
+            mobileGestureRequested = true;
+            document.getElementById('cam-retry').innerText = '重试';
+            const connected = await startCamera();
+            if (!connected) { handModelStarting = false; return; }
+            showHandModelState(mobileHandReady ? 'ready' : 'loading');
+            if (!mobileHandReady) prepareMobileHands();
+            else handModelStarting = false;
+            if (!mobileLoopStarted) {
+                mobileLoopStarted = true;
+                requestAnimationFrame(mobileHandFrame);
+            }
+        }
+
         async function initMediaPipe() {
+            if (IS_MOBILE && typeof Worker !== 'undefined' && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') return startMobileHands();
             if (handModelStarting) return;
             handModelStarting = true;
             document.getElementById('cam-retry').innerText = '重试';
