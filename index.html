@@ -453,10 +453,20 @@ window.addEventListener('keydown', (e) => {
 
         // ---------- 摄像头 / 手势：带可见状态与重试 ----------
         let CAM_STATE = 'idle', camStream = null, camStarting = false;
+        let handModelState = 'idle', handModelStarting = false;
+
+        function showHandModelState(state) {
+            handModelState = state;
+            if (CAM_STATE !== 'live') return;
+            const messages = { loading: '正在加载手势模型…', ready: '手势已就绪，请露出完整手掌', failed: '手势加载失败，请检查网络后点重试' };
+            document.getElementById('cam-msg').innerText = messages[state] || '摄像头已连接';
+            document.getElementById('cam-retry').classList.toggle('show', state === 'failed');
+            refreshHint();
+        }
 
         function camHint() {
             switch (CAM_STATE) {
-                case 'live': return STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）';
+                case 'live': return handModelState === 'loading' ? ' · 正在加载手势模型…' : handModelState === 'failed' ? ' · 手势模型加载失败：点重试' : STATE.hand.detected ? ' · 手势识别中' : ' · 请把完整手掌放入画面';
                 case 'requesting': return ' · 摄像头连接中…';
                 case 'denied': return ' · 摄像头权限被拒：点『重试』';
                 case 'busy': return ' · 摄像头被其他页面占用：关掉后用『重试』';
@@ -505,6 +515,7 @@ window.addEventListener('keydown', (e) => {
                 const track = stream.getVideoTracks()[0];
                 if (track) track.addEventListener('ended', () => setCamState('ended'));
                 setCamState('live');
+                showHandModelState(handModelState);
                 return true;
             } catch (e) {
                 const n = (e && e.name) || '';
@@ -526,14 +537,46 @@ window.addEventListener('keydown', (e) => {
         }
 
         async function initMediaPipe() {
+            if (handModelStarting) return;
+            handModelStarting = true;
             await startCamera();
+            showHandModelState('loading');
             try {
-                const v = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
-                const opts = (delegate) => ({ baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
-                try { handLandmarker = await HandLandmarker.createFromOptions(v, opts("GPU")); }
-                catch (errGPU) { console.warn('GPU delegate failed, retry CPU', errGPU); handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU")); }
+                const modelUrls = [
+                    'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+                    'https://huggingface.co/litert-community/MediaPipe-HandLandmarker-Full/resolve/main/hand_landmarker.task'
+                ];
+                let modelAssetBuffer;
+                for (const url of modelUrls) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 20000);
+                    try {
+                        const response = await fetch(url, { signal: controller.signal });
+                        if (!response.ok) throw new Error('Model HTTP ' + response.status);
+                        modelAssetBuffer = new Uint8Array(await response.arrayBuffer());
+                        break;
+                    } catch (error) { console.warn('Hand model download failed', error); }
+                    finally { clearTimeout(timer); }
+                }
+                if (!modelAssetBuffer) throw new Error('Hand model unavailable');
+                const wasmUrls = [
+                    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm',
+                    'https://unpkg.com/@mediapipe/tasks-vision@0.10.3/wasm'
+                ];
+                for (const url of wasmUrls) {
+                    try {
+                        const fileset = await FilesetResolver.forVisionTasks(url);
+                        const opts = delegate => ({ baseOptions: { modelAssetBuffer, delegate }, runningMode: 'VIDEO', numHands: 1 });
+                        try { handLandmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+                        catch (error) { handLandmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+                        break;
+                    } catch (error) { console.warn('Hand runtime unavailable', error); }
+                }
+                if (!handLandmarker) throw new Error('Hand runtime unavailable');
+                showHandModelState('ready');
                 predictWebcam();
-            } catch (e) { console.warn('hand model failed', e); }
+            } catch (e) { console.warn('hand model failed', e); showHandModelState('failed'); }
+            finally { handModelStarting = false; }
         }
 
         (function bindCamRetry() {
