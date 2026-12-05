@@ -4,9 +4,9 @@ async function prepare() {
     if (initialization) return initialization;
     initialization = (async () => {
         let vision;
-        for (const host of ['https://cdn.jsdelivr.net/npm/', 'https://unpkg.com/']) {
+        for (const host of [new URL('vision/', self.location.href).href, 'https://cdn.jsdelivr.net/npm/']) {
             try {
-                vision = await import(host + '@mediapipe/tasks-vision@0.10.3/vision_bundle.mjs');
+                vision = await import(host.includes('/assets/vision/') ? host + 'vision_bundle.mjs' : host + '@mediapipe/tasks-vision@0.10.3/vision_bundle.mjs');
                 break;
             } catch (error) {}
         }
@@ -14,9 +14,9 @@ async function prepare() {
         const response = await fetch(new URL('hand_landmarker.task', self.location.href));
         if (!response.ok) throw new Error('手势模型下载失败');
         const modelAssetBuffer = new Uint8Array(await response.arrayBuffer());
-        for (const host of ['https://cdn.jsdelivr.net/npm/', 'https://unpkg.com/']) {
+        for (const host of [new URL('vision/wasm', self.location.href).href, 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm']) {
             try {
-                const fileset = await vision.FilesetResolver.forVisionTasks(host + '@mediapipe/tasks-vision@0.10.3/wasm');
+                const fileset = await vision.FilesetResolver.forVisionTasks(host);
                 landmarker = await vision.HandLandmarker.createFromOptions(fileset, {
                     baseOptions: { modelAssetBuffer, delegate: 'CPU' },
                     runningMode: 'VIDEO', numHands: 1
