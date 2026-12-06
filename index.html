@@ -619,9 +619,10 @@ window.addEventListener('keydown', (e) => {
 
         let mobileHandWorker = null, mobileHandReady = false, mobileFramePending = false;
         let mobileLoopStarted = false, mobileGestureRequested = false, mobileLastFrame = 0;
+        let mobileFallbackAttempted = false, mobileHandStage = '准备手势程序';
         function prepareMobileHands() {
             if (mobileHandWorker) return;
-            mobileHandWorker = new Worker(new URL('assets/hand-worker.js?v=6', document.baseURI));
+            mobileHandWorker = new Worker(new URL('assets/hand-worker.js?v=8', document.baseURI));
             const worker = mobileHandWorker;
             const watchdog = setTimeout(() => failMobileHands('手势准备超时，请重试'), 90000);
             function failMobileHands(message) {
@@ -633,13 +634,22 @@ window.addEventListener('keydown', (e) => {
                 mobileFramePending = false;
                 handModelStarting = false;
                 if (mobileGestureRequested) {
-                    showHandModelState('failed');
-                    document.getElementById('cam-msg').innerText = message;
+                    if (!mobileFallbackAttempted) {
+                        mobileFallbackAttempted = true;
+                        document.getElementById('cam-msg').innerText = '切换 Safari 兼容模式';
+                        initMediaPipe(true);
+                    } else {
+                        showHandModelState('failed');
+                        document.getElementById('cam-msg').innerText = message;
+                    }
                 }
             }
             worker.onerror = () => failMobileHands('手势引擎启动失败，请重试');
             worker.onmessage = ({ data }) => {
-                if (data.type === 'ready') {
+                if (data.type === 'stage') {
+                    mobileHandStage = data.message;
+                    if (mobileGestureRequested && CAM_STATE === 'live') document.getElementById('cam-msg').innerText = data.message;
+                } else if (data.type === 'ready') {
                     clearTimeout(watchdog);
                     mobileHandReady = true;
                     handModelStarting = false;
@@ -677,6 +687,7 @@ window.addEventListener('keydown', (e) => {
             const connected = await startCamera();
             if (!connected) { handModelStarting = false; return; }
             showHandModelState(mobileHandReady ? 'ready' : 'loading');
+            if (!mobileHandReady) document.getElementById('cam-msg').innerText = mobileHandStage;
             if (!mobileHandReady) prepareMobileHands();
             else handModelStarting = false;
             if (!mobileLoopStarted) {
@@ -685,8 +696,8 @@ window.addEventListener('keydown', (e) => {
             }
         }
 
-        async function initMediaPipe() {
-            if (IS_MOBILE && typeof Worker !== 'undefined' && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') return startMobileHands();
+        async function initMediaPipe(forceMain = false) {
+            if (!forceMain && IS_MOBILE && typeof Worker !== 'undefined' && typeof createImageBitmap === 'function' && typeof OffscreenCanvas !== 'undefined') return startMobileHands();
             if (handModelStarting) return;
             handModelStarting = true;
             document.getElementById('cam-retry').innerText = '重试';
